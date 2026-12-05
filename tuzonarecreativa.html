@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="es-VE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TuZonaRecreativa · Cotizador</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  /* Theme variables are overwritten at runtime from tabulador.brand.colors (see applyTheme) */
+  :root{--primary:#E8600A;--on-primary:#1A1A1A;--secondary:#1A1A1A;--on-secondary:#FFFFFF;--accent:#F5C200;--on-accent:#1A1A1A;--ink:#1A1A1A;--surface:#FFFFFF;--bg:#FFF6EC}
+  html,body{background:var(--bg);color:var(--ink);-webkit-tap-highlight-color:transparent}
+  body{font-family:ui-rounded,"Nunito","Segoe UI",system-ui,sans-serif;overflow-x:hidden}
+  .card{background:var(--surface);border-radius:1.25rem;padding:1rem;box-shadow:0 2px 0 rgba(0,0,0,.06),0 8px 24px -12px rgba(0,0,0,.18);border:2px solid rgba(0,0,0,.06)}
+  .btn{min-height:48px;padding:.5rem 1rem;border-radius:9999px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;gap:.4rem;border:2px solid var(--ink);color:var(--ink);background:var(--surface);transition:transform .08s}
+  .btn:active{transform:scale(.97)}
+  .btn-primary{background:var(--primary);color:var(--on-primary);border-color:var(--ink)}
+  .btn-dark{background:var(--secondary);color:var(--on-secondary);border-color:var(--secondary)}
+  .btn-danger{background:#fff;color:#9B1C1C;border-color:#9B1C1C}
+  .btn-sm{min-height:44px;min-width:44px;padding:.25rem .75rem}
+  .field{width:100%;min-height:48px;border:2px solid rgba(0,0,0,.25);border-radius:.9rem;padding:.5rem .8rem;background:#fff;color:var(--ink);font-size:16px}
+  .field:focus,.btn:focus-visible,button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+  label.lbl{display:block;font-size:.8rem;font-weight:800;margin:0 0 .25rem .25rem}
+  .badge{display:inline-block;padding:.1rem .6rem;border-radius:9999px;font-size:.75rem;font-weight:800;background:var(--secondary);color:var(--on-secondary)}
+  .chip{display:inline-block;padding:.1rem .6rem;border-radius:9999px;font-size:.75rem;font-weight:800;background:var(--accent);color:var(--on-accent)}
+  .pkg-card{width:100%;text-align:left;border:3px solid rgba(0,0,0,.12);border-radius:1.1rem;padding:.8rem;background:#fff;color:var(--ink)}
+  .pkg-card.sel{border-color:var(--ink);background:color-mix(in srgb,var(--primary) 22%,#fff)}
+  .tabbtn{flex:1;min-height:48px;font-weight:900;border-radius:9999px;border:2px solid var(--ink);background:var(--surface);color:var(--ink)}
+  .tabbtn[aria-selected=true]{background:var(--ink);color:#fff}
+  .subtab{white-space:nowrap;min-height:44px;padding:0 1rem;border-radius:9999px;font-weight:800;border:2px solid var(--ink);background:#fff;color:var(--ink)}
+  .subtab[aria-selected=true]{background:var(--primary);color:var(--on-primary)}
+  .toggle{width:56px;height:32px;border-radius:9999px;background:#bbb;position:relative;border:2px solid var(--ink);flex:none}
+  .toggle::after{content:"";position:absolute;top:2px;left:2px;width:24px;height:24px;border-radius:9999px;background:#fff;border:2px solid var(--ink);transition:left .15s}
+  .toggle[aria-checked=true]{background:var(--primary)}
+  .toggle[aria-checked=true]::after{left:26px}
+  summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:800}
+  pre.msg{white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:.92rem;background:#F1F5F0;border-radius:1rem;padding:.9rem}
+  .toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:.7rem 1.1rem;border-radius:9999px;font-weight:800;z-index:60;max-width:90vw;text-align:center}
+</style>
+</head>
+<body>
+<!--
+HOW TO EXTEND
+- New pricing types: add the type to PRICING_TYPES, handle it in packageBase() inside calculateQuote, add its fields to
+  validateTabulador() and to the package row in renderPackagesEditor(). Add a self-test.
+- Quote history: in section 2 add a second localStorage key ("tzr.quotes.v1") with saveQuote(quote, client);
+  call it from the "Enviar por WhatsApp" handler and render a list in a new tab.
+- PDF export: build a printable HTML from buildWhatsAppMessage()/quote.lines and call window.print() with a @media print
+  stylesheet (or swap in a PDF library later).
+- WhatsApp agent hookup: buildAgentContext(tabulador) returns the knowledge block. Serve exported JSON (or this block) to
+  your agent's system prompt; keep calculateQuote() as the ONLY pricing function and expose it as a tool/function-call
+  to the agent so it never invents prices. Reuse the same file for other businesses by exporting/importing a tabulador.
+-->
+<div id="app" class="mx-auto w-full max-w-xl pb-32">
+  <div id="warn-storage"></div>
+  <header id="header" class="sticky top-0 z-40"></header>
+  <div id="banner"></div>
+  <main id="view" class="px-3 pt-3 space-y-3"></main>
+</div>
+<div id="stickybar"></div>
+<div id="toast-host"></div>
+
+<script>
+"use strict";
+/* ==========================================================================
+ * 1. SCHEMA & DEFAULT_TABULADOR  — single source of truth (ALL PLACEHOLDER DATA)
+ * ======================================================================== */
+const SCHEMA_VERSION = 1;
+const PRICING_TYPES = ["flat", "perChild"];
+const COLOR_KEYS = ["primary", "secondary", "accent", "ink", "surface"];
+const DEFAULT_COLORS = { primary: "#E8600A", secondary: "#1A1A1A", accent: "#F5C200", ink: "#1A1A1A", surface: "#FFFFFF" };
+
+const DEFAULT_TABULADOR = {
+  schemaVersion: SCHEMA_VERSION,
+  brand: {
+    name: "TuZonaRecreativa",
+    slogan: "Recreación y eventos para niños",
+    primaryColor: DEFAULT_COLORS.primary,
+    colors: { ...DEFAULT_COLORS },
+    logoDataUrl: "",
+    currency: "USD",
+    exchangeRateBs: 0,
+    whatsappNumber: ""
+  },
+  packages: [
+    { id: "pkg-basico", name: "Paquete Básico (EJEMPLO)", pricingType: "flat", basePrice: 100, minChildren: 0, durationHours: 2, extraHourPrice: 20, staffCount: 2, description: "Animación y juegos para fiestas pequeñas.", features: ["2 recreadores", "Juegos dirigidos", "Música"], active: true },
+    { id: "pkg-fiesta", name: "Fiesta Animada (EJEMPLO)", pricingType: "perChild", basePrice: 10, minChildren: 10, durationHours: 3, extraHourPrice: 30, staffCount: 3, description: "Precio por niño, ideal para grupos grandes.", features: ["3 recreadores", "Juegos y concursos", "Sonido básico"], active: true },
+    { id: "pkg-premium", name: "Paquete Premium (EJEMPLO)", pricingType: "flat", basePrice: 250, minChildren: 0, durationHours: 4, extraHourPrice: 50, staffCount: 4, description: "Show completo con personajes.", features: ["4 recreadores", "Personaje invitado", "Sonido y luces"], active: true }
+  ],
+  addons: [
+    { id: "add-pintacaritas", name: "Pintacaritas (EJEMPLO)", price: 30, unitLabel: "por servicio", active: true },
+    { id: "add-pinata", name: "Piñata animada (EJEMPLO)", price: 20, unitLabel: "por piñata", active: true },
+    { id: "add-burbujas", name: "Show de burbujas (EJEMPLO)", price: 40, unitLabel: "por show", active: true },
+    { id: "add-personaje", name: "Personaje extra (EJEMPLO)", price: 50, unitLabel: "por personaje", active: true }
+  ],
+  zones: [
+    { id: "zone-1", name: "Zona 1 (EJEMPLO)", surcharge: 0, notes: "Sin recargo.", active: true },
+    { id: "zone-2", name: "Zona 2 (EJEMPLO)", surcharge: 10, notes: "Recargo de traslado.", active: true },
+    { id: "zone-3", name: "Zona 3 (EJEMPLO)", surcharge: 20, notes: "Zona lejana.", active: true }
+  ],
+  rules: {
+    depositPercent: 50,
+    quoteValidityDays: 7,
+    conditions: [
+      "La reserva se paga para apartar la fecha (condición de ejemplo).",
+      "El saldo se cancela el día del evento (condición de ejemplo).",
+      "Horas adicionales sujetas a disponibilidad (condición de ejemplo)."
+    ],
+    agentTone: "Amable, cercano y alegre; tutea al cliente; usa pocos emojis; responde en español de Venezuela.",
+    handoffNotes: "Si el cliente pide algo fuera del tabulador o negociar precios, pasar la conversación a la dueña."
+  },
+  pricesAreReal: false
+};
+
+/* ==========================================================================
+ * 2. STORAGE & TABULADOR MANAGER
+ * ======================================================================== */
+const STORAGE_KEY = "tzr.tabulador.v1";
+const deepClone = (o) => JSON.parse(JSON.stringify(o));
+
+const Store = (() => {
+  let memory = null, available = true;
+  try { localStorage.setItem("__tzr_t", "1"); localStorage.removeItem("__tzr_t"); } catch (e) { available = false; }
+  return {
+    isAvailable: () => available,
+    read() { if (!available) return memory; try { return localStorage.getItem(STORAGE_KEY); } catch (e) { return memory; } },
+    write(str) { memory = str; if (!available) return false; try { localStorage.setItem(STORAGE_KEY, str); return true; } catch (e) { available = false; return false; } }
+  };
+})();
+
+const isHex = (s) => typeof s === "string" && /^#[0-9a-fA-F]{6}$/.test(s);
+const isNum = (v) => typeof v === "number" && isFinite(v) && v >= 0;
+const isStr = (v) => typeof v === "string";
+
+/** Returns an array of Spanish error messages ([] means valid). */
+function validateTabulador(t) {
+  const errs = [];
+  if (!t || typeof t !== "object" || Array.isArray(t)) return ["El archivo no es un tabulador válido (se esperaba un objeto JSON)."];
+  if (t.schemaVersion !== SCHEMA_VERSION) errs.push(`schemaVersion debe ser ${SCHEMA_VERSION} (recibido: ${JSON.stringify(t.schemaVersion)}).`);
+  const b = t.brand;
+  if (!b || typeof b !== "object") errs.push("Falta la sección «brand».");
+  else {
+    if (!isStr(b.name) || !b.name.trim()) errs.push("brand.name es obligatorio.");
+    if (!isStr(b.currency) || !b.currency.trim()) errs.push("brand.currency es obligatorio.");
+    if (!isNum(b.exchangeRateBs)) errs.push("brand.exchangeRateBs debe ser un número mayor o igual a 0.");
+    if (b.colors !== undefined) COLOR_KEYS.forEach((k) => { if (!isHex(b.colors && b.colors[k])) errs.push(`brand.colors.${k} debe ser un color hexadecimal (#RRGGBB).`); });
+    if (b.logoDataUrl !== undefined && !isStr(b.logoDataUrl)) errs.push("brand.logoDataUrl debe ser texto.");
+  }
+  const checkList = (key, label, numFields, extra) => {
+    const list = t[key];
+    if (!Array.isArray(list)) { errs.push(`Falta la lista «${key}».`); return; }
+    const seen = new Set();
+    list.forEach((it, i) => {
+      const where = `${label} #${i + 1}`;
+      if (!it || typeof it !== "object") { errs.push(`${where}: elemento inválido.`); return; }
+      if (!isStr(it.id) || !it.id) errs.push(`${where}: falta el id.`);
+      else if (seen.has(it.id)) errs.push(`${where}: el id «${it.id}» está repetido.`);
+      else seen.add(it.id);
+      if (!isStr(it.name) || !it.name.trim()) errs.push(`${where}: falta el nombre.`);
+      numFields.forEach((f) => { if (!isNum(it[f])) errs.push(`${where} («${it.name || it.id}»): ${f} debe ser un número mayor o igual a 0.`); });
+      if (typeof it.active !== "boolean") errs.push(`${where}: «active» debe ser verdadero o falso.`);
+      if (extra) extra(it, where);
+    });
+  };
+  checkList("packages", "Paquete", ["basePrice", "minChildren", "durationHours", "extraHourPrice", "staffCount"], (p, w) => {
+    if (!PRICING_TYPES.includes(p.pricingType)) errs.push(`${w}: pricingType debe ser "flat" o "perChild".`);
+    if (!Array.isArray(p.features)) errs.push(`${w}: features debe ser una lista.`);
+  });
+  checkList("addons", "Extra", ["price"]);
+  checkList("zones", "Zona", ["surcharge"]);
+  const r = t.rules;
+  if (!r || typeof r !== "object") errs.push("Falta la sección «rules».");
+  else {
+    if (!isNum(r.depositPercent) || r.depositPercent > 100) errs.push("rules.depositPercent debe estar entre 0 y 100.");
+    if (!isNum(r.quoteValidityDays)) errs.push("rules.quoteValidityDays debe ser un número mayor o igual a 0.");
+    if (!Array.isArray(r.conditions)) errs.push("rules.conditions debe ser una lista de textos.");
+  }
+  if (typeof t.pricesAreReal !== "boolean") errs.push("pricesAreReal debe ser verdadero o falso.");
+  return errs;
+}
+
+/** Fill optional brand fields so older/simpler files still work. */
+function normalizeTabulador(t) {
+  const out = deepClone(t);
+  out.brand.colors = { ...DEFAULT_COLORS, ...(out.brand.colors || {}) };
+  out.brand.logoDataUrl = out.brand.logoDataUrl || "";
+  out.brand.whatsappNumber = out.brand.whatsappNumber || "";
+  out.brand.slogan = out.brand.slogan || "";
+  out.brand.primaryColor = out.brand.colors.primary;
+  out.rules.agentTone = out.rules.agentTone || "";
+  out.rules.handoffNotes = out.rules.handoffNotes || "";
+  return out;
+}
+
+function loadTabulador() {
+  try {
+    const raw = Store.read();
+    if (!raw) return deepClone(DEFAULT_TABULADOR);
+    const parsed = JSON.parse(raw);
+    return validateTabulador(parsed).length ? deepClone(DEFAULT_TABULADOR) : normalizeTabulador(parsed);
+  } catch (e) { return deepClone(DEFAULT_TABULADOR); }
+}
+function saveTabulador(t) { return Store.write(JSON.stringify(t)); }
+function resetTabulador() { return deepClone(DEFAULT_TABULADOR); }
+function exportTabulador(t) { return JSON.stringify(t, null, 2); }
+
+/** Never mutates anything: returns { ok, errors, data }. Caller swaps state only if ok. */
+function importTabulador(text) {
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (e) { return { ok: false, errors: ["El texto no es JSON válido: " + e.message] }; }
+  const errors = validateTabulador(parsed);
+  if (errors.length) return { ok: false, errors };
+  return { ok: true, errors: [], data: normalizeTabulador(parsed) };
+}
+
+/* ==========================================================================
+ * 3. PURE CALCULATION ENGINE (no DOM access)
+ * ======================================================================== */
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const toNum = (v) => { const n = parseFloat(v); return isFinite(n) && n > 0 ? n : 0; };
+
+function packageBase(pkg, children, warnings) {
+  if (pkg.pricingType === "perChild") {
+    const billed = Math.max(children, pkg.minChildren);
+    if (children < pkg.minChildren) warnings.push(`Este paquete cobra un mínimo de ${pkg.minChildren} niños; se cotiza con ${pkg.minChildren}.`);
+    return { amount: round2(pkg.basePrice * billed), detail: `${billed} niños × ${pkg.basePrice}` };
+  }
+  return { amount: round2(pkg.basePrice), detail: "Precio fijo" };
+}
+
+function calculateQuote(input, tab) {
+  const warnings = [], lines = [];
+  const rate = tab.brand.exchangeRateBs || 0;
+  const children = Math.floor(toNum(input.childrenCount));
+  const q = { lines, packageSubtotal: 0, extraHoursSubtotal: 0, addonsSubtotal: 0, zoneSurcharge: 0, discount: 0, totalUsd: 0, depositUsd: 0, balanceUsd: 0, warnings };
+
+  const pkg = tab.packages.find((p) => p.id === input.packageId);
+  if (!pkg) warnings.push("Selecciona un paquete.");
+  else if (!pkg.active) warnings.push(`El paquete «${pkg.name}» está desactivado.`);
+  else {
+    if (children < 1) warnings.push("Indica la cantidad de niños.");
+    const base = packageBase(pkg, children, warnings);
+    q.packageSubtotal = base.amount;
+    lines.push({ key: "package", label: pkg.name, detail: base.detail, amountUsd: base.amount });
+    const hours = toNum(input.durationHours) || pkg.durationHours;
+    if (hours > pkg.durationHours) {
+      const extra = round2((hours - pkg.durationHours) * pkg.extraHourPrice);
+      q.extraHoursSubtotal = extra;
+      lines.push({ key: "extraHours", label: "Horas adicionales", detail: `${round2(hours - pkg.durationHours)} h × ${pkg.extraHourPrice}`, amountUsd: extra });
+    } else if (hours < pkg.durationHours) {
+      warnings.push(`El paquete incluye ${pkg.durationHours} h; con ${hours} h el precio no baja.`);
+    }
+  }
+
+  (input.addons || []).forEach(({ id, qty }) => {
+    const n = Math.floor(toNum(qty));
+    if (n < 1) return;
+    const a = tab.addons.find((x) => x.id === id);
+    if (!a) { warnings.push("Un extra seleccionado ya no existe."); return; }
+    if (!a.active) { warnings.push(`El extra «${a.name}» está desactivado y no se cobra.`); return; }
+    const amount = round2(a.price * n);
+    q.addonsSubtotal = round2(q.addonsSubtotal + amount);
+    lines.push({ key: "addon:" + a.id, label: a.name, detail: `${n} × ${a.price}`, amountUsd: amount });
+  });
+
+  if (!input.zoneId) warnings.push("Selecciona una zona.");
+  else {
+    const z = tab.zones.find((x) => x.id === input.zoneId);
+    if (!z) warnings.push("La zona seleccionada ya no existe.");
+    else if (!z.active) warnings.push(`La zona «${z.name}» está desactivada.`);
+    else if (z.surcharge > 0) { q.zoneSurcharge = round2(z.surcharge); lines.push({ key: "zone", label: "Recargo " + z.name, detail: "Traslado", amountUsd: q.zoneSurcharge }); }
+  }
+
+  const subtotal = round2(q.packageSubtotal + q.extraHoursSubtotal + q.addonsSubtotal + q.zoneSurcharge);
+  const d = input.discount || { type: "amount", value: 0 };
+  const dv = toNum(d.value);
+  let discount = d.type === "percent" ? round2(subtotal * Math.min(dv, 100) / 100) : round2(dv);
+  if (discount > subtotal) { discount = subtotal; if (dv > 0) warnings.push("El descuento no puede superar el subtotal."); }
+  q.discount = discount;
+  if (discount > 0) lines.push({ key: "discount", label: "Descuento", detail: d.type === "percent" ? `${Math.min(dv, 100)}%` : "Monto", amountUsd: -discount });
+
+  q.totalUsd = round2(subtotal - discount);
+  if (rate > 0) q.totalBs = round2(q.totalUsd * rate);
+  q.depositUsd = round2(q.totalUsd * tab.rules.depositPercent / 100);
+  q.balanceUsd = round2(q.totalUsd - q.depositUsd);
+  return q;
+}
+
+function runSelfTests() {
+  let failed = 0;
+  const check = (cond, msg) => { console.assert(cond, "FAIL: " + msg); if (!cond) failed++; };
+  const T = {
+    brand: { exchangeRateBs: 40 },
+    rules: { depositPercent: 50 },
+    packages: [
+      { id: "f", name: "F", pricingType: "flat", basePrice: 100, minChildren: 0, durationHours: 3, extraHourPrice: 20, staffCount: 1, active: true },
+      { id: "c", name: "C", pricingType: "perChild", basePrice: 10, minChildren: 10, durationHours: 2, extraHourPrice: 15, staffCount: 1, active: true }
+    ],
+    addons: [{ id: "a", name: "A", price: 25, unitLabel: "u", active: true }],
+    zones: [{ id: "z", name: "Z", surcharge: 10, notes: "", active: true }]
+  };
+  const base = { packageId: "f", childrenCount: 20, durationHours: 3, addons: [], zoneId: "", discount: { type: "amount", value: 0 } };
+  check(calculateQuote(base, T).totalUsd === 100, "flat package");
+  check(calculateQuote({ ...base, packageId: "c", childrenCount: 5, durationHours: 2 }, T).totalUsd === 100, "perChild minimum");
+  check(calculateQuote({ ...base, packageId: "c", childrenCount: 12, durationHours: 2 }, T).totalUsd === 120, "perChild above minimum");
+  check(calculateQuote({ ...base, durationHours: 5 }, T).totalUsd === 140, "extra hours");
+  check(calculateQuote({ ...base, zoneId: "z" }, T).totalUsd === 110, "zone surcharge");
+  check(calculateQuote({ ...base, addons: [{ id: "a", qty: 2 }] }, T).addonsSubtotal === 50, "addons");
+  check(calculateQuote({ ...base, zoneId: "z", discount: { type: "amount", value: 10 } }, T).totalUsd === 100, "amount discount");
+  check(calculateQuote({ ...base, zoneId: "z", discount: { type: "percent", value: 10 } }, T).totalUsd === 99, "percent discount");
+  const dep = calculateQuote({ ...base, durationHours: 5 }, T);
+  check(dep.depositUsd === 70 && dep.balanceUsd === 70, "deposit and balance");
+  check(calculateQuote(base, T).totalBs === 4000, "Bs conversion");
+  check(calculateQuote(base, { ...T, brand: { exchangeRateBs: 0 } }).totalBs === undefined, "Bs disabled");
+  const missing = calculateQuote({ ...base, packageId: "" }, T);
+  check(missing.warnings.length > 0 && missing.totalUsd === 0, "missing package warns, no throw");
+  if (!failed) console.log("Self-tests OK");
+  return failed === 0;
+}
+
+/* ==========================================================================
+ * 4. MESSAGE & AGENT PAYLOAD
+ * ======================================================================== */
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function money(v, tab) {
+  const sym = tab.brand.currency === "USD" ? "$" : tab.brand.currency + " ";
+  return (v < 0 ? "-" : "") + sym + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+const moneyBs = (v) => "Bs. " + v.toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function formatEventDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!m) return "";
+  return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString("es-VE", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+
+function buildWhatsAppMessage(quote, client, tab, input) {
+  const L = [];
+  L.push(`¡Hola${client.name ? " " + client.name : ""}! 🎉`);
+  L.push(`Gracias por escribirnos a *${tab.brand.name}*. Esta es tu cotización:`);
+  L.push("");
+  const date = formatEventDate(client.eventDate);
+  if (date) L.push(`📅 Fecha: ${date}`);
+  if (client.childName) L.push(`🎂 Cumpleañero/a: ${client.childName}${client.childAge ? " (" + client.childAge + " años)" : ""}`);
+  if (input) {
+    const z = tab.zones.find((x) => x.id === input.zoneId);
+    if (z) L.push(`📍 Zona: ${z.name}`);
+    if (toNum(input.childrenCount)) L.push(`👧 Niños: ${Math.floor(toNum(input.childrenCount))}`);
+  }
+  L.push("", "*Detalle*");
+  quote.lines.forEach((l) => L.push(`• ${l.label}${l.detail && l.key !== "discount" ? " (" + l.detail.replace(/ × (\d)/, " × " + (tab.brand.currency === "USD" ? "$" : "") + "$1") + ")" : ""}: ${money(l.amountUsd, tab)}`));
+  L.push("", `*TOTAL: ${money(quote.totalUsd, tab)}*${quote.totalBs !== undefined ? " (≈ " + moneyBs(quote.totalBs) + ")" : ""}`);
+  L.push(`💳 Reserva (${tab.rules.depositPercent}%): ${money(quote.depositUsd, tab)}`);
+  L.push(`Saldo: ${money(quote.balanceUsd, tab)}`);
+  if (tab.rules.quoteValidityDays > 0) L.push("", `⏳ Cotización válida por ${tab.rules.quoteValidityDays} días.`);
+  if (tab.rules.conditions.length) { L.push("", "*Condiciones*"); tab.rules.conditions.forEach((c) => L.push("- " + c)); }
+  if (!tab.pricesAreReal) L.push("", "_(Cotización con precios de ejemplo)_");
+  L.push("", "¡Quedamos atentos para apartar tu fecha! 🎈");
+  return L.join("\n");
+}
+
+function buildAgentContext(tab) {
+  const active = (arr) => arr.filter((x) => x.active);
+  const payload = {
+    schemaVersion: tab.schemaVersion,
+    business: { name: tab.brand.name, slogan: tab.brand.slogan, currency: tab.brand.currency, exchangeRateBs: tab.brand.exchangeRateBs },
+    pricesAreReal: tab.pricesAreReal,
+    packages: active(tab.packages).map((p) => ({ id: p.id, name: p.name, pricingType: p.pricingType, basePrice: p.basePrice, minChildren: p.minChildren, includedHours: p.durationHours, extraHourPrice: p.extraHourPrice, staffCount: p.staffCount, description: p.description, features: p.features })),
+    addons: active(tab.addons).map((a) => ({ id: a.id, name: a.name, price: a.price, unit: a.unitLabel })),
+    zones: active(tab.zones).map((z) => ({ id: z.id, name: z.name, surcharge: z.surcharge, notes: z.notes })),
+    policies: { depositPercent: tab.rules.depositPercent, quoteValidityDays: tab.rules.quoteValidityDays, conditions: tab.rules.conditions },
+    agentTone: tab.rules.agentTone,
+    handoffNotes: tab.rules.handoffNotes,
+    pricingRules: "flat: total = basePrice. perChild: total = basePrice × max(children, minChildren). Extra hours = (hours − includedHours) × extraHourPrice. Add addons (price × qty) and the zone surcharge, then subtract any manual discount. Deposit = total × depositPercent / 100."
+  };
+  return "CONOCIMIENTO DE PRECIOS Y POLÍTICAS (usa solo estos datos; no inventes precios):\n" + JSON.stringify(payload, null, 2);
+}
+
+/* ===== 5. UI RENDERING & EVENTS ===== */
+/* ---- color helpers (contrast / accessibility) ---- */
+function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+function luminance(h) { const c = hexToRgb(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+function contrast(a, b) { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+/** Text color for a background: the brand ink or white, whichever reads better (never white on yellow). */
+function readableOn(bg, ink) { return contrast(bg, ink) >= contrast(bg, "#FFFFFF") ? ink : "#FFFFFF"; }
+
+/* ---- state ---- */
+let tab = loadTabulador();
+const ui = { tab: "cotizar", sub: "paquetes" };
+const client = { name: "", childName: "", childAge: "", eventDate: "" };
+const input = { packageId: "", childrenCount: 15, durationHours: 0, addons: [], zoneId: "", discount: { type: "amount", value: 0 } };
+const $ = (sel) => document.querySelector(sel);
+const PRICE_FIELDS = new Set(["basePrice", "extraHourPrice", "price", "surcharge"]);
+const uid = (p) => p + "-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+
+function persist() { saveTabulador(tab); renderStorageWarning(); }
+function toast(msg) { const host = $("#toast-host"); host.innerHTML = `<div class="toast" role="status">${esc(msg)}</div>`; clearTimeout(toast.t); toast.t = setTimeout(() => (host.innerHTML = ""), 2200); }
+function markPricesReal() { if (!tab.pricesAreReal) { tab.pricesAreReal = true; persist(); renderBanner(); } }
+
+function applyTheme() {
+  const c = tab.brand.colors, r = document.documentElement.style;
+  r.setProperty("--primary", c.primary); r.setProperty("--on-primary", readableOn(c.primary, c.ink));
+  r.setProperty("--secondary", c.secondary); r.setProperty("--on-secondary", readableOn(c.secondary, c.ink));
+  r.setProperty("--accent", c.accent); r.setProperty("--on-accent", readableOn(c.accent, c.ink));
+  r.setProperty("--ink", c.ink); r.setProperty("--surface", c.surface);
+  r.setProperty("--bg", `color-mix(in srgb, ${c.primary} 10%, #FFFFFF)`);
+}
+
+function ensureSelections() {
+  const act = (a) => a.filter((x) => x.active);
+  const pk = act(tab.packages);
+  if (!pk.find((p) => p.id === input.packageId)) { input.packageId = pk[0] ? pk[0].id : ""; input.durationHours = pk[0] ? pk[0].durationHours : 0; }
+  const zs = act(tab.zones);
+  if (!zs.find((z) => z.id === input.zoneId)) input.zoneId = zs[0] ? zs[0].id : "";
+  input.addons = input.addons.filter((a) => tab.addons.find((x) => x.id === a.id && x.active));
+}
+
+/* ---- chrome: header, banner, storage warning, tabs ---- */
+function renderHeader() {
+  const b = tab.brand;
+  const mark = b.logoDataUrl ? `<img src="${esc(b.logoDataUrl)}" alt="Logo de ${esc(b.name)}" class="h-11 w-auto max-w-[140px] object-contain rounded-lg">` : `<span class="text-xl font-black tracking-tight uppercase leading-none">${esc(b.name)}</span>`;
+  $("#header").innerHTML = `
+    <div style="background:var(--primary);color:var(--on-primary);border-bottom:4px solid var(--ink)" class="px-4 pt-3 pb-2 rounded-b-3xl">
+      <div class="flex items-center gap-3 min-h-[44px]">${mark}<div class="min-w-0">${b.logoDataUrl ? `<div class="font-black leading-tight truncate">${esc(b.name)}</div>` : ""}<div class="text-xs font-bold leading-tight">${esc(b.slogan)}</div></div></div>
+      <div class="flex gap-2 mt-3" role="tablist">
+        <button class="tabbtn" role="tab" data-action="tab" data-tab="cotizar" aria-selected="${ui.tab === "cotizar"}">🧾 Cotizar</button>
+        <button class="tabbtn" role="tab" data-action="tab" data-tab="tabulador" aria-selected="${ui.tab === "tabulador"}">💲 Tabulador</button>
+      </div>
+    </div>`;
+}
+function renderBanner() {
+  $("#banner").innerHTML = tab.pricesAreReal ? "" : `
+    <div class="mx-3 mt-3 rounded-2xl p-3 flex items-center gap-3 flex-wrap" style="background:var(--accent);color:var(--on-accent);border:2px solid var(--ink)" role="alert">
+      <span class="font-extrabold flex-1 min-w-[180px]">⚠️ Precios de ejemplo: edítalos en Tabulador</span>
+      <button class="btn btn-sm" data-action="mark-real">Marcar precios como reales</button>
+    </div>`;
+}
+function renderStorageWarning() {
+  $("#warn-storage").innerHTML = Store.isAvailable() ? "" : `<div class="text-center text-sm font-bold p-2" style="background:#9B1C1C;color:#fff" role="alert">Almacenamiento no disponible: los cambios se pierden al cerrar. Exporta el JSON para respaldar.</div>`;
+}
+function renderChrome() { applyTheme(); renderHeader(); renderBanner(); renderStorageWarning(); }
+
+/* ---- Cotizar tab ---- */
+function priceLabel(p) { return p.pricingType === "perChild" ? `${money(p.basePrice, tab)} / niño` + (p.minChildren ? ` (mín. ${p.minChildren})` : "") : money(p.basePrice, tab); }
+
+function renderCotizar() {
+  ensureSelections();
+  const zoneOpts = tab.zones.filter((z) => z.active).map((z) => `<option value="${esc(z.id)}" ${z.id === input.zoneId ? "selected" : ""}>${esc(z.name)}${z.surcharge ? " (+" + money(z.surcharge, tab) + ")" : ""}</option>`).join("");
+  $("#view").innerHTML = `
+    <section class="card space-y-3" aria-labelledby="h-cliente">
+      <h2 id="h-cliente" class="text-lg font-black">👨‍👩‍👧 Datos del evento</h2>
+      <div><label class="lbl" for="c-name">Nombre del cliente</label><input id="c-name" class="field" data-client="name" value="${esc(client.name)}" autocomplete="off"></div>
+      <div class="grid grid-cols-3 gap-2">
+        <div class="col-span-2"><label class="lbl" for="c-child">Nombre del niño/a</label><input id="c-child" class="field" data-client="childName" value="${esc(client.childName)}" autocomplete="off"></div>
+        <div><label class="lbl" for="c-age">Edad</label><input id="c-age" class="field" type="number" inputmode="numeric" min="0" data-client="childAge" value="${esc(client.childAge)}"></div>
+      </div>
+      <div><label class="lbl" for="c-date">Fecha del evento</label><input id="c-date" class="field" type="date" data-client="eventDate" value="${esc(client.eventDate)}"></div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="lbl" for="c-count">Cantidad de niños</label><input id="c-count" class="field" type="number" inputmode="numeric" min="0" data-q="childrenCount" value="${esc(input.childrenCount)}"></div>
+        <div><label class="lbl" for="c-hours">Horas del evento</label><input id="c-hours" class="field" type="number" inputmode="decimal" min="0" step="0.5" data-q="durationHours" value="${esc(input.durationHours)}"></div>
+      </div>
+      <div><label class="lbl" for="c-zone">Zona</label><select id="c-zone" class="field" data-q="zoneId">${zoneOpts || '<option value="">Sin zonas activas</option>'}</select></div>
+    </section>
+    <section class="card space-y-2" aria-labelledby="h-pkg"><h2 id="h-pkg" class="text-lg font-black">🎈 Paquete</h2><div id="pkg-list" class="space-y-2"></div></section>
+    <section class="card space-y-2" aria-labelledby="h-add"><h2 id="h-add" class="text-lg font-black">✨ Extras</h2><div id="addon-list" class="space-y-2"></div></section>
+    <section class="card space-y-2" aria-labelledby="h-desc"><h2 id="h-desc" class="text-lg font-black">🏷️ Descuento (opcional)</h2>
+      <div class="grid grid-cols-3 gap-2">
+        <div><label class="lbl" for="d-type">Tipo</label><select id="d-type" class="field" data-q="discountType"><option value="amount" ${input.discount.type === "amount" ? "selected" : ""}>Monto</option><option value="percent" ${input.discount.type === "percent" ? "selected" : ""}>%</option></select></div>
+        <div class="col-span-2"><label class="lbl" for="d-val">Valor</label><input id="d-val" class="field" type="number" inputmode="decimal" min="0" step="0.01" data-q="discountValue" value="${esc(input.discount.value || "")}" placeholder="0"></div>
+      </div></section>
+    <section class="card space-y-2" aria-labelledby="h-sum"><h2 id="h-sum" class="text-lg font-black">🧮 Resumen</h2><div id="summary"></div></section>
+    <section class="card space-y-3" aria-labelledby="h-msg"><h2 id="h-msg" class="text-lg font-black">💬 Mensaje de WhatsApp</h2>
+      <pre id="msg-preview" class="msg"></pre>
+      <div class="grid gap-2">
+        <button class="btn btn-primary" data-action="copy-msg">📋 Copiar mensaje</button>
+        <button class="btn btn-dark" data-action="send-wa">🟢 Enviar por WhatsApp</button>
+      </div></section>`;
+  renderPackageChoices(); renderAddonChoices(); updateQuoteOutputs();
+}
+
+function renderPackageChoices() {
+  const list = $("#pkg-list"); if (!list) return;
+  const act = tab.packages.filter((p) => p.active);
+  list.innerHTML = act.length ? act.map((p) => {
+    const sel = p.id === input.packageId;
+    return `<button type="button" class="pkg-card ${sel ? "sel" : ""}" data-action="pick-package" data-id="${esc(p.id)}" aria-pressed="${sel}">
+      <div class="flex justify-between gap-2 items-start"><span class="font-black">${esc(p.name)}</span><span class="badge shrink-0">${esc(priceLabel(p))}</span></div>
+      <p class="text-sm mt-1">${esc(p.description)}</p>
+      <p class="text-xs font-bold mt-1">${esc(p.durationHours)} h incluidas · ${esc(p.staffCount)} recreadores</p>
+      <div class="flex flex-wrap gap-1 mt-2">${p.features.map((f) => `<span class="chip">${esc(f)}</span>`).join("")}</div></button>`;
+  }).join("") : `<p class="text-sm">No hay paquetes activos. Actívalos en Tabulador.</p>`;
+}
+function renderAddonChoices() {
+  const list = $("#addon-list"); if (!list) return;
+  const act = tab.addons.filter((a) => a.active);
+  list.innerHTML = act.length ? act.map((a) => {
+    const qty = (input.addons.find((x) => x.id === a.id) || {}).qty || 0;
+    return `<div class="flex items-center gap-2 rounded-2xl border-2 p-2" style="border-color:rgba(0,0,0,.12)">
+      <div class="flex-1 min-w-0"><div class="font-extrabold leading-tight">${esc(a.name)}</div><div class="text-xs font-bold">${esc(money(a.price, tab))} <span class="chip">${esc(a.unitLabel)}</span></div></div>
+      <button class="btn btn-sm" data-action="addon-dec" data-id="${esc(a.id)}" aria-label="Quitar uno de ${esc(a.name)}">−</button>
+      <span class="w-6 text-center font-black" aria-live="polite">${qty}</span>
+      <button class="btn btn-sm btn-primary" data-action="addon-inc" data-id="${esc(a.id)}" aria-label="Agregar uno de ${esc(a.name)}">+</button></div>`;
+  }).join("") : `<p class="text-sm">No hay extras activos.</p>`;
+}
+
+function currentQuote() { return calculateQuote(input, tab); }
+function updateQuoteOutputs() {
+  const q = currentQuote();
+  const sum = $("#summary");
+  if (sum) {
+    const rows = q.lines.map((l) => `<div class="flex justify-between gap-2 py-1 border-b border-black/10"><div class="min-w-0"><div class="font-bold">${esc(l.label)}</div><div class="text-xs">${esc(l.detail)}</div></div><div class="font-extrabold whitespace-nowrap">${esc(money(l.amountUsd, tab))}</div></div>`).join("");
+    sum.innerHTML = (rows || `<p class="text-sm">Aún no hay conceptos.</p>`) + `
+      <div class="flex justify-between pt-2 text-lg font-black"><span>Total</span><span>${esc(money(q.totalUsd, tab))}</span></div>
+      ${q.totalBs !== undefined ? `<div class="flex justify-between text-sm font-bold"><span>En bolívares</span><span>${esc(moneyBs(q.totalBs))}</span></div>` : ""}
+      <div class="flex justify-between text-sm font-bold"><span>Reserva (${esc(tab.rules.depositPercent)}%)</span><span>${esc(money(q.depositUsd, tab))}</span></div>
+      <div class="flex justify-between text-sm font-bold"><span>Saldo</span><span>${esc(money(q.balanceUsd, tab))}</span></div>
+      ${q.warnings.map((w) => `<p class="mt-2 text-sm font-bold rounded-xl p-2" style="background:var(--accent);color:var(--on-accent)">⚠️ ${esc(w)}</p>`).join("")}`;
+    const pre = $("#msg-preview"); if (pre) pre.textContent = buildWhatsAppMessage(q, client, tab, input);
+  }
+  $("#stickybar").innerHTML = ui.tab === "cotizar" ? `
+    <div class="fixed bottom-0 inset-x-0 z-50 px-3 pb-3 pt-2" style="background:linear-gradient(transparent,var(--bg) 35%)">
+      <div class="mx-auto max-w-xl flex items-center gap-3 rounded-full px-4 py-2" style="background:var(--ink);color:#fff;border:2px solid var(--ink)">
+        <div class="flex-1 min-w-0"><div class="text-xs font-bold opacity-80">Total</div><div class="text-xl font-black leading-none">${esc(money(q.totalUsd, tab))}</div></div>
+        <button class="btn btn-primary btn-sm" data-action="send-wa">🟢 WhatsApp</button>
+      </div></div>` : "";
+}
+
+/* ---- Tabulador tab ---- */
+const SUBS = [["paquetes", "Paquetes"], ["extras", "Extras"], ["zonas", "Zonas"], ["marca", "Marca"], ["reglas", "Reglas"], ["datos", "Datos"]];
+
+function toggleHtml(list, id, on, label) { return `<button type="button" class="toggle" role="switch" aria-checked="${on}" aria-label="${esc(label)}" data-action="toggle-active" data-list="${list}" data-id="${esc(id)}"></button>`; }
+function numField(list, id, f, label, val, step) { return `<div><label class="lbl">${label}</label><input class="field" type="number" inputmode="decimal" min="0" step="${step || "0.01"}" data-list="${list}" data-id="${esc(id)}" data-f="${f}" data-num="1" value="${esc(val)}"></div>`; }
+function txtField(list, id, f, label, val) { return `<div><label class="lbl">${label}</label><input class="field" data-list="${list}" data-id="${esc(id)}" data-f="${f}" value="${esc(val)}" autocomplete="off"></div>`; }
+const delBtn = (list, id) => `<button class="btn btn-danger btn-sm" data-action="del" data-list="${list}" data-id="${esc(id)}" aria-label="Eliminar">🗑️</button>`;
+
+function renderPackagesEditor() {
+  return tab.packages.map((p) => `
+    <article class="card space-y-2" style="${p.active ? "" : "opacity:.65"}">
+      <div class="flex items-end gap-2"><div class="flex-1">${txtField("packages", p.id, "name", "Nombre", p.name)}</div>${toggleHtml("packages", p.id, p.active, "Activo")}</div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="lbl">Tipo de precio</label><select class="field" data-list="packages" data-id="${esc(p.id)}" data-f="pricingType" data-rerender="1"><option value="flat" ${p.pricingType === "flat" ? "selected" : ""}>Precio fijo</option><option value="perChild" ${p.pricingType === "perChild" ? "selected" : ""}>Por niño</option></select></div>
+        ${numField("packages", p.id, "basePrice", p.pricingType === "perChild" ? "Precio por niño" : "Precio base", p.basePrice)}
+      </div>
+      <details><summary>Más detalles</summary><div class="space-y-2 pt-2">
+        <div class="grid grid-cols-2 gap-2">
+          ${p.pricingType === "perChild" ? numField("packages", p.id, "minChildren", "Mínimo de niños", p.minChildren, "1") : ""}
+          ${numField("packages", p.id, "durationHours", "Horas incluidas", p.durationHours, "0.5")}
+          ${numField("packages", p.id, "extraHourPrice", "Precio hora extra", p.extraHourPrice)}
+          ${numField("packages", p.id, "staffCount", "Recreadores", p.staffCount, "1")}
+        </div>
+        <div><label class="lbl">Descripción</label><textarea class="field" rows="2" data-list="packages" data-id="${esc(p.id)}" data-f="description">${esc(p.description)}</textarea></div>
+        <div><label class="lbl">Incluye (uno por línea)</label><textarea class="field" rows="3" data-list="packages" data-id="${esc(p.id)}" data-f="features" data-lines="1">${esc(p.features.join("\n"))}</textarea></div>
+      </div></details>
+      <div class="flex justify-end">${delBtn("packages", p.id)}</div></article>`).join("") +
+    `<button class="btn btn-primary w-full" data-action="add" data-list="packages">➕ Agregar paquete</button>`;
+}
+function renderAddonsEditor() {
+  return tab.addons.map((a) => `
+    <article class="card space-y-2" style="${a.active ? "" : "opacity:.65"}">
+      <div class="flex items-end gap-2"><div class="flex-1">${txtField("addons", a.id, "name", "Nombre", a.name)}</div>${toggleHtml("addons", a.id, a.active, "Activo")}</div>
+      <div class="grid grid-cols-2 gap-2">${numField("addons", a.id, "price", "Precio", a.price)}${txtField("addons", a.id, "unitLabel", "Unidad", a.unitLabel)}</div>
+      <div class="flex justify-end">${delBtn("addons", a.id)}</div></article>`).join("") +
+    `<button class="btn btn-primary w-full" data-action="add" data-list="addons">➕ Agregar extra</button>`;
+}
+function renderZonesEditor() {
+  return tab.zones.map((z) => `
+    <article class="card space-y-2" style="${z.active ? "" : "opacity:.65"}">
+      <div class="flex items-end gap-2"><div class="flex-1">${txtField("zones", z.id, "name", "Nombre", z.name)}</div>${toggleHtml("zones", z.id, z.active, "Activa")}</div>
+      <div class="grid grid-cols-2 gap-2">${numField("zones", z.id, "surcharge", "Recargo", z.surcharge)}${txtField("zones", z.id, "notes", "Notas", z.notes)}</div>
+      <div class="flex justify-end">${delBtn("zones", z.id)}</div></article>`).join("") +
+    `<button class="btn btn-primary w-full" data-action="add" data-list="zones">➕ Agregar zona</button>`;
+}
+
+const COLOR_LABELS = { primary: "Principal", secondary: "Secundario", accent: "Acento", ink: "Texto (tinta)", surface: "Superficie" };
+function renderContrastReport() {
+  const c = tab.brand.colors;
+  const pairs = [["Texto sobre superficie", c.ink, c.surface], ["Texto sobre principal", readableOn(c.primary, c.ink), c.primary], ["Texto sobre acento", readableOn(c.accent, c.ink), c.accent], ["Texto sobre secundario", readableOn(c.secondary, c.ink), c.secondary]];
+  return pairs.map(([n, fg, bg]) => { const r = contrast(fg, bg); const ok = r >= 4.5; return `<div class="flex justify-between text-sm font-bold"><span>${n}</span><span style="color:${ok ? "#14532D" : "#9B1C1C"}">${r.toFixed(1)}:1 ${ok ? "✓" : "✗ bajo (mín. 4.5)"}</span></div>`; }).join("");
+}
+function renderBrandEditor() {
+  const b = tab.brand;
+  return `
+    <section class="card space-y-3"><h3 class="font-black">Negocio</h3>
+      <div><label class="lbl" for="b-name">Nombre</label><input id="b-name" class="field" data-b="name" value="${esc(b.name)}"></div>
+      <div><label class="lbl" for="b-slogan">Eslogan</label><input id="b-slogan" class="field" data-b="slogan" value="${esc(b.slogan)}"></div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="lbl" for="b-rate">Tasa Bs. por USD (0 = apagado)</label><input id="b-rate" class="field" type="number" inputmode="decimal" min="0" step="0.01" data-b="exchangeRateBs" data-num="1" value="${esc(b.exchangeRateBs)}"></div>
+        <div><label class="lbl" for="b-wa">WhatsApp (con código de país)</label><input id="b-wa" class="field" inputmode="tel" placeholder="58412..." data-b="whatsappNumber" value="${esc(b.whatsappNumber)}"></div>
+      </div></section>
+    <section class="card space-y-3"><h3 class="font-black">Logo</h3>
+      <div class="flex items-center gap-3">${b.logoDataUrl ? `<img src="${esc(b.logoDataUrl)}" alt="Logo actual" class="h-16 w-16 object-contain rounded-xl border-2" style="border-color:rgba(0,0,0,.15)">` : `<div class="h-16 w-16 rounded-xl grid place-items-center text-xs font-bold border-2" style="border-color:rgba(0,0,0,.15)">Sin logo</div>`}
+        <div class="flex-1 grid gap-2"><label class="btn btn-primary cursor-pointer" for="logo-file">📷 Subir logo</label><input id="logo-file" type="file" accept="image/*" class="sr-only">${b.logoDataUrl ? `<button class="btn btn-danger btn-sm" data-action="logo-remove">Quitar logo</button>` : ""}</div></div>
+      <p class="text-xs">Se reduce a máx. 256 px y se guarda en el tabulador (también en el JSON exportado).</p></section>
+    <section class="card space-y-3"><h3 class="font-black">Colores</h3>
+      <div class="grid grid-cols-2 gap-2">${COLOR_KEYS.map((k) => `<div><label class="lbl" for="col-${k}">${COLOR_LABELS[k]}</label><input id="col-${k}" type="color" class="field p-1" data-color="${k}" value="${esc(b.colors[k])}"></div>`).join("")}</div>
+      <div id="contrast-report" class="space-y-1">${renderContrastReport()}</div>
+      <button class="btn w-full" data-action="colors-reset">Restaurar colores de la marca</button></section>`;
+}
+function renderRulesEditor() {
+  const r = tab.rules;
+  return `<section class="card space-y-3"><h3 class="font-black">Reglas de cotización</h3>
+    <div class="grid grid-cols-2 gap-2">
+      <div><label class="lbl" for="r-dep">Reserva (%)</label><input id="r-dep" class="field" type="number" inputmode="decimal" min="0" max="100" data-r="depositPercent" data-num="1" value="${esc(r.depositPercent)}"></div>
+      <div><label class="lbl" for="r-val">Validez (días)</label><input id="r-val" class="field" type="number" inputmode="numeric" min="0" data-r="quoteValidityDays" data-num="1" value="${esc(r.quoteValidityDays)}"></div></div>
+    <div><label class="lbl" for="r-cond">Condiciones (una por línea)</label><textarea id="r-cond" class="field" rows="5" data-r="conditions" data-lines="1">${esc(r.conditions.join("\n"))}</textarea></div>
+    <div><label class="lbl" for="r-tone">Tono del agente (futuro agente de WhatsApp)</label><textarea id="r-tone" class="field" rows="3" data-r="agentTone">${esc(r.agentTone)}</textarea></div>
+    <div><label class="lbl" for="r-hand">Notas de traspaso a la dueña</label><textarea id="r-hand" class="field" rows="3" data-r="handoffNotes">${esc(r.handoffNotes)}</textarea></div></section>`;
+}
+function renderDataEditor() {
+  return `<section class="card space-y-3"><h3 class="font-black">Exportar</h3>
+      <textarea id="export-box" class="field font-mono text-xs" rows="6" readonly aria-label="JSON del tabulador">${esc(exportTabulador(tab))}</textarea>
+      <div class="grid grid-cols-2 gap-2"><button class="btn btn-primary" data-action="copy-json">📋 Copiar</button><button class="btn" data-action="dl-json">⬇️ Descargar .json</button></div>
+      <button class="btn btn-dark w-full" data-action="copy-agent">🤖 Copiar contexto para agente</button></section>
+    <section class="card space-y-3"><h3 class="font-black">Importar</h3>
+      <textarea id="import-box" class="field font-mono text-xs" rows="5" placeholder="Pega aquí el JSON del tabulador" aria-label="JSON a importar"></textarea>
+      <div id="import-errors" role="alert"></div>
+      <button class="btn btn-primary w-full" data-action="import-json">⬆️ Importar</button></section>
+    <section class="card space-y-3"><h3 class="font-black">Estado</h3>
+      <button class="btn w-full" data-action="mark-real">✅ Marcar precios como reales</button>
+      <button class="btn btn-danger w-full" data-action="reset">↺ Restablecer valores de ejemplo</button></section>`;
+}
+
+function renderTabulador() {
+  $("#stickybar").innerHTML = "";
+  const body = { paquetes: renderPackagesEditor, extras: renderAddonsEditor, zonas: renderZonesEditor, marca: renderBrandEditor, reglas: renderRulesEditor, datos: renderDataEditor }[ui.sub]();
+  $("#view").innerHTML = `<nav class="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Secciones del tabulador">${SUBS.map(([k, n]) => `<button class="subtab" role="tab" data-action="sub" data-sub="${k}" aria-selected="${ui.sub === k}">${n}</button>`).join("")}</nav><div class="space-y-3">${body}</div>`;
+}
+function render() { renderChrome(); ui.tab === "cotizar" ? renderCotizar() : renderTabulador(); }
+
+/* ---- clipboard / download helpers ---- */
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); toast(okMsg); }
+  catch (e) {
+    const ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0"; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); toast(okMsg); } catch (err) { toast("No se pudo copiar"); }
+    ta.remove();
+  }
+}
+function downloadJson() {
+  const url = URL.createObjectURL(new Blob([exportTabulador(tab)], { type: "application/json" }));
+  const a = document.createElement("a"); a.href = url; a.download = "tabulador-" + new Date().toISOString().slice(0, 10) + ".json"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function sendWhatsApp() {
+  const text = buildWhatsAppMessage(currentQuote(), client, tab, input);
+  const num = String(tab.brand.whatsappNumber || "").replace(/\D/g, "");
+  window.open(`https://wa.me/${num}?text=${encodeURIComponent(text)}`, "_blank", "noopener");
+}
+
+/* ---- logo upload: resize to max 256px, store as data URL ---- */
+function handleLogoFile(file) {
+  if (!file || !file.type.startsWith("image/")) return toast("Elige una imagen válida");
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 256 / Math.max(img.width, img.height));
+      const cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(img.width * scale)); cv.height = Math.max(1, Math.round(img.height * scale));
+      cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+      tab.brand.logoDataUrl = cv.toDataURL("image/png"); persist(); renderChrome(); renderTabulador(); toast("Logo guardado");
+    };
+    img.onerror = () => toast("No se pudo leer la imagen");
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+/* ---- events ---- */
+const findItem = (list, id) => tab[list].find((x) => x.id === id);
+const NEW_ITEMS = {
+  packages: () => ({ id: uid("pkg"), name: "Nuevo paquete", pricingType: "flat", basePrice: 0, minChildren: 0, durationHours: 2, extraHourPrice: 0, staffCount: 1, description: "", features: [], active: true }),
+  addons: () => ({ id: uid("add"), name: "Nuevo extra", price: 0, unitLabel: "por servicio", active: true }),
+  zones: () => ({ id: uid("zone"), name: "Nueva zona", surcharge: 0, notes: "", active: true })
+};
+
+const ACTIONS = {
+  tab(el) { ui.tab = el.dataset.tab; render(); window.scrollTo(0, 0); },
+  sub(el) { ui.sub = el.dataset.sub; renderTabulador(); },
+  "pick-package"(el) { input.packageId = el.dataset.id; const p = findItem("packages", el.dataset.id); if (p) { input.durationHours = p.durationHours; const h = $("#c-hours"); if (h) h.value = p.durationHours; } renderPackageChoices(); updateQuoteOutputs(); },
+  "addon-inc"(el) { const e = input.addons.find((a) => a.id === el.dataset.id); e ? e.qty++ : input.addons.push({ id: el.dataset.id, qty: 1 }); renderAddonChoices(); updateQuoteOutputs(); },
+  "addon-dec"(el) { const e = input.addons.find((a) => a.id === el.dataset.id); if (e) { e.qty--; if (e.qty < 1) input.addons = input.addons.filter((a) => a !== e); } renderAddonChoices(); updateQuoteOutputs(); },
+  "toggle-active"(el) { const it = findItem(el.dataset.list, el.dataset.id); if (it) { it.active = !it.active; persist(); renderTabulador(); } },
+  add(el) { const it = NEW_ITEMS[el.dataset.list](); tab[el.dataset.list].push(it); persist(); renderTabulador(); toast("Agregado al final de la lista"); },
+  del(el) { const it = findItem(el.dataset.list, el.dataset.id); if (it && confirm(`¿Eliminar «${it.name}»? Esta acción no se puede deshacer.`)) { tab[el.dataset.list] = tab[el.dataset.list].filter((x) => x !== it); persist(); renderTabulador(); } },
+  "mark-real"() { tab.pricesAreReal = true; persist(); renderBanner(); toast("Precios marcados como reales"); },
+  "copy-msg"() { copyText(buildWhatsAppMessage(currentQuote(), client, tab, input), "Mensaje copiado"); },
+  "send-wa": sendWhatsApp,
+  "copy-agent"() { copyText(buildAgentContext(tab), "Contexto para agente copiado"); },
+  "copy-json"() { copyText(exportTabulador(tab), "JSON copiado"); },
+  "dl-json": downloadJson,
+  "import-json"() {
+    const res = importTabulador($("#import-box").value);
+    if (!res.ok) { $("#import-errors").innerHTML = `<ul class="text-sm font-bold list-disc pl-5" style="color:#9B1C1C">${res.errors.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}</ul><p class="text-sm font-bold">No se cambió nada.</p>`; return; }
+    tab = res.data; persist(); ensureSelections(); render(); toast("Tabulador importado");
+  },
+  reset() { if (confirm("¿Restablecer todo a los valores de ejemplo? Se borrarán tus precios.")) { tab = resetTabulador(); persist(); ensureSelections(); render(); toast("Valores restablecidos"); } },
+  "logo-remove"() { tab.brand.logoDataUrl = ""; persist(); renderChrome(); renderTabulador(); },
+  "colors-reset"() { tab.brand.colors = { ...DEFAULT_COLORS }; tab.brand.primaryColor = DEFAULT_COLORS.primary; persist(); renderChrome(); renderTabulador(); }
+};
+
+document.addEventListener("click", (e) => { const el = e.target.closest("[data-action]"); if (el && ACTIONS[el.dataset.action]) ACTIONS[el.dataset.action](el); });
+
+/** Typing in any field: update data, save, refresh dependent outputs WITHOUT re-rendering the focused field. */
+function onFieldInput(e) {
+  const t = e.target, d = t.dataset;
+  const val = d.num ? (parseFloat(t.value) >= 0 ? parseFloat(t.value) : 0) : d.lines ? t.value.split("\n").map((s) => s.trim()).filter(Boolean) : t.value;
+  if (d.client) { client[d.client] = val; return updateQuoteOutputs(); }
+  if (d.q) {
+    if (d.q === "discountType") input.discount.type = val;
+    else if (d.q === "discountValue") input.discount.value = val;
+    else input[d.q] = d.q === "zoneId" ? val : parseFloat(val) || 0;
+    return updateQuoteOutputs();
+  }
+  if (d.list) {
+    const it = findItem(d.list, d.id); if (!it) return;
+    it[d.f] = val;
+    if (PRICE_FIELDS.has(d.f)) tab.pricesAreReal = true;
+    persist(); renderBanner();
+    if (d.rerender && e.type === "change") renderTabulador();
+    return;
+  }
+  if (d.b) { tab.brand[d.b] = val; if (d.b === "exchangeRateBs" || d.b === "name" || d.b === "slogan") renderHeader(); persist(); return; }
+  if (d.r) { tab.rules[d.r] = val; persist(); return; }
+  if (d.color) { tab.brand.colors[d.color] = val; if (d.color === "primary") tab.brand.primaryColor = val; persist(); applyTheme(); renderHeader(); const rep = $("#contrast-report"); if (rep) rep.innerHTML = renderContrastReport(); }
+}
+document.addEventListener("input", onFieldInput);
+document.addEventListener("change", (e) => {
+  if (e.target.id === "logo-file") return handleLogoFile(e.target.files[0]);
+  if (e.target.tagName === "SELECT" && e.target.dataset.rerender) onFieldInput(e);
+});
+
+/* ---- boot ---- */
+runSelfTests();
+ensureSelections();
+render();
+</script>
+</body>
+</html>
